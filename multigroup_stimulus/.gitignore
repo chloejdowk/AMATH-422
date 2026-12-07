@@ -1,0 +1,10 @@
+# training output and figures stay local (large, and unpublished results)
+results/
+figures/
+data/
+trained.h5
+*.mat
+*.h5
+*.mex*
+__pycache__/
+.DS_Store
