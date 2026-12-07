@@ -2,6 +2,12 @@
 
 This package adapts the 5,000-neuron model from Litwin-Kumar and Doiron (2014). It uses 4,000 excitatory and 1,000 inhibitory neurons and a 0.1 ms integration step. The Figure 2 snapshot experiment reads the authors' trained weights and assembly membership from the repository's [trained.h5](../trained.h5). [Paper](https://doi.org/10.1038/ncomms6319)
 
+## Reproduced figures
+
+- Figure 2c–e shows the connection weights, spike rasters and assembly firing rates from the full Julia training run. [Figure 2c–e](figures/fig2c-e-julia-full-training.png)
+- Figure 6b shows spontaneous activity before retraining, with the same spikes grouped by old and new assembly membership. [Figure 6b](figures/fig6b-before-retraining.png)
+- Figure 6c shows spontaneous activity after retraining, with brief reactivations concentrated in the new assemblies. [Figure 6c](figures/fig6c-after-retraining.png)
+
 ## Run Figure 2c–e
 
 Use Python 3.11 in a dedicated environment. From the repository root, run the following commands.
