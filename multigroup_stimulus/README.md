@@ -1,5 +1,7 @@
 # Multigroup stimulation in the Litwin-Kumar & Doiron (2014) network
 
+Code developed with assistance from Claude (Anthropic).
+
 Train the spiking network from scratch with single-assembly stimuli (as in the paper) or with stimuli that drive
 several assemblies at once, then compare weights, spontaneous activity and network metrics.
 
