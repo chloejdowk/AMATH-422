@@ -21,6 +21,9 @@ NE = 4000
 DT = 0.1
 SEED = 422
 RNG_TABLES = Path(__file__).with_name("julia_exponential_tables.npz")
+STIMULUS_MS = 1000
+SLOT_MS = 4000
+STIMULUS_KHZ = 8.0
 
 
 def seed_state(seed):
@@ -175,8 +178,18 @@ def stimulation(stim, members, n_steps):
     return np.asarray(steps, dtype=np.int64), np.asarray(groups, dtype=np.int64), np.asarray(deltas, dtype=np.float64)
 
 
+@njit(cache=True, inline="always")
+def stimulus_pulses_until(next_pulse, end_ms, state, thresholds, widths, densities):
+    count = 0
+    while next_pulse < end_ms:
+        count += 1
+        next_pulse += exponential(state, thresholds, widths, densities) / STIMULUS_KHZ
+    return next_pulse, count
+
+
 @njit(cache=True)
-def integrate(weights, members, edges, events, state, tables, record, delay, istdp, normalize, progress_steps):
+def integrate(weights, members, edges, events, state, tables, record, delay, istdp, normalize,
+              progress_steps, pulse_training=None, slot_members=None):
     destinations, out_ptr, out_end_e, sources, in_ptr, in_end_e = edges
     event_steps, event_groups, event_deltas = events
     thresholds, widths, densities = tables
@@ -211,6 +224,14 @@ def integrate(weights, members, edges, events, state, tables, record, delay, ist
     n_spikes = 0
     event = 0
 
+    if pulse_training is not None:
+        scale, gate, pulse_states, pulse_counts = pulse_training
+        first_training_step = round(delay / DT) + 1
+        slot_steps = round(SLOT_MS / DT)
+        learning_steps = round(STIMULUS_MS / DT)
+        pulse_steps = round(STIMULUS_MS * scale / DT)
+        next_pulse = np.empty(members.shape[1])
+
     for step in range(1, steps + 1):
         now = step * DT
         e_next[:] = 0.0
@@ -221,6 +242,32 @@ def integrate(weights, members, edges, events, state, tables, record, delay, ist
                 if member > 0:
                     drive[member - 1] += event_deltas[event]
             event += 1
+
+        ee_gain = 1.0
+        if pulse_training is not None and step >= first_training_step:
+            slot, offset = divmod(step - first_training_step, slot_steps)
+            if slot < len(pulse_states):
+                if gate:
+                    ee_gain = 4.0 if offset < learning_steps else 0.0
+                if offset < pulse_steps:
+                    group = members[slot % len(members)] if slot_members is None else slot_members[slot]
+                    # Compare with bins in the original 1 s clock. Each protocol uses
+                    # the same pulse stream per slot and member position.
+                    end_ms = STIMULUS_MS if offset + 1 == pulse_steps else (offset + 1) * DT / scale
+                    for member_index, member in enumerate(group):
+                        if member < 1:
+                            continue
+                        pulse_state = pulse_states[slot, member_index]
+                        if offset == 0:
+                            next_pulse[member_index] = exponential(
+                                pulse_state, thresholds, widths, densities,
+                            ) / STIMULUS_KHZ
+                        next_pulse[member_index], count = stimulus_pulses_until(
+                            next_pulse[member_index], end_ms, pulse_state, thresholds, widths, densities,
+                        )
+                        if count:
+                            e_prev[member - 1] += count * 1.78
+                            pulse_counts[slot, member_index] += count
 
         if normalize and step % 200 == 0:
             for post in range(NE):
@@ -312,17 +359,18 @@ def integrate(weights, members, edges, events, state, tables, record, delay, ist
                             post = destinations[edge]
                             new_weight = weights[cell, post] + (i_trace[post] - 0.12)
                             weights[cell, post] = min(243.0, max(48.7, new_weight))
-                if is_exc:
+                if is_exc and ee_gain > 0.0:
                     for edge in range(out_ptr[cell], out_end_e[cell]):
                         post = destinations[edge]
                         if u_trace[post] > -70.0:
-                            weights[cell, post] = max(1.78, weights[cell, post] - 0.0008 * (u_trace[post] + 70.0))
+                            depression = 0.0008 * (u_trace[post] + 70.0) * ee_gain
+                            weights[cell, post] = max(1.78, weights[cell, post] - depression)
 
-            if plastic and is_exc and voltage[cell] > -49.0 and v_trace[cell] > -70.0:
+            if plastic and is_exc and voltage[cell] > -49.0 and v_trace[cell] > -70.0 and ee_gain > 0.0:
                 for edge in range(in_ptr[cell], in_end_e[cell]):
                     pre = sources[edge]
                     potentiation = DT * 0.0014 * x_trace[pre] * (voltage[cell] + 49.0) * (v_trace[cell] + 70.0)
-                    weights[pre, cell] = min(21.4, weights[pre, cell] + potentiation)
+                    weights[pre, cell] = min(21.4, weights[pre, cell] + potentiation * ee_gain)
 
         exc_bins[(step - 1) // 1000] += n_exc
         e_prev, e_next = e_next, e_prev
@@ -334,7 +382,8 @@ def integrate(weights, members, edges, events, state, tables, record, delay, ist
 
 
 def sim(name, root, weights, members, stimulus, tables, duration, delay, windows,
-        inhibitory_stdp=True, normalize=True, progress=0, seed=SEED):
+        inhibitory_stdp=True, normalize=True, progress=0, seed=SEED, pulse_training=None,
+        slot_members=None):
     started = time.monotonic()
     print(f"Condition={name} N={N} E={NE} seed={seed} duration_ms={duration} "
           f"iSTDP={inhibitory_stdp} normalize={normalize}", flush=True)
@@ -347,7 +396,7 @@ def sim(name, root, weights, members, stimulus, tables, duration, delay, windows
     spikes, counts, bins = integrate(
         weights, members, sparsity(weights), stimulation(stimulus, members, n_steps),
         seed_state(seed), tables, record, delay, inhibitory_stdp, normalize,
-        round(progress / DT) if progress else n_steps,
+        round(progress / DT) if progress else n_steps, pulse_training, slot_members,
     )
     spikes.astype("<i4", copy=False).tofile(root / f"{name}_spikes.bin")
     counts.astype("<i8", copy=False).tofile(root / f"{name}_counts.bin")
